@@ -66,8 +66,13 @@ void main() async {
         ChangeNotifierProvider(create: (context) {
           final pianoState = Provider.of<PianoState>(context, listen: false);
           return MidiProvider(
-              font: pianoState.selectedInstrument,
-              soundfontService: soundfontService
+            font: pianoState.selectedInstrument,
+            soundfontService: soundfontService,
+            onSoundfontLoaded: (font) {
+              if (pianoState.selectedInstrument != font) {
+                pianoState.setInstrument(font);
+              }
+            },
           );
         }),
         ChangeNotifierProvider(create: (context) => RecorderService()),

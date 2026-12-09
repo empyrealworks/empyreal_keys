@@ -95,7 +95,8 @@ class _AboutDialogWidgetState extends State<AboutDialogWidget> {
                     content: const Text(
                       'Empyreal Keys is made by Empyreal Works. The app has no user accounts or ads. '
                       'Piano settings and recordings are stored on your device. You can delete recordings in the app or remove local app data in your device settings.\n\n'
-                      'Online soundfont downloads use Google Firebase Storage. Firebase App Check uses Google Play Integrity on Android to verify requests. '
+                      'Instrument soundfonts are downloaded from our file server on Cloudflare, which processes your IP address to deliver them. '
+                      'The app can fall back to Google Firebase Storage, and Firebase App Check uses Google Play Integrity on Android to verify requests. '
                       'Google processes network and app or device integrity information to deliver downloads and protect the service.\n\n'
                       'For privacy questions, email hello@empyrealworks.com.',
                     ),

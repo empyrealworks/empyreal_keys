@@ -1,79 +1,126 @@
 import 'dart:io';
+
 import 'package:dio/dio.dart';
 import 'package:firebase_storage/firebase_storage.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
-class SoundfontService {
-  final FirebaseStorage _storage = FirebaseStorage.instance;
+/// Instrument SoundFonts are served by the shared Empyreal API from
+/// Cloudflare R2 (empyreal-files/empyreal_keys/soundfonts/).
+const soundfontBaseUrl =
+    'https://empyreal-api.empyrealworks.com/v1/empyreal_keys/public/soundfonts/';
 
-  // Check if the soundfont exists in assets
-  Future<bool> isSoundfontInAssets(String filename) async {
-    try {
-      await rootBundle.load('assets/sounds/soundfonts/$filename');
-      return true;
-    } catch (e) {
-      return false;
-    }
+class SoundfontService {
+  SoundfontService({
+    Dio? dio,
+    String baseUrl = soundfontBaseUrl,
+    Future<String> Function(String filename)? fallbackUrl,
+  })  : _dio = dio ?? Dio(),
+        _baseUrl = baseUrl,
+        _fallbackUrl = fallbackUrl ?? _firebaseStorageUrl;
+
+  final Dio _dio;
+  final String _baseUrl;
+  final Future<String> Function(String filename) _fallbackUrl;
+  final _preparing = <String, Future<String>>{};
+  late final Future<Set<String>> _assetPaths =
+      AssetManifest.loadFromAssetBundle(
+    rootBundle,
+  ).then((manifest) => manifest.listAssets().toSet());
+
+  /// The old home of the SoundFonts. The Firebase project lost its billing,
+  /// so this only works again if Blaze comes back; kept as a fallback.
+  static Future<String> _firebaseStorageUrl(String filename) {
+    return FirebaseStorage.instance
+        .ref()
+        .child('soundfonts/$filename')
+        .getDownloadURL();
   }
-  // Checks if the soundfont file is downloaded locally
-  Future<bool> isSoundfontDownloaded(String filename) async {
-    final directory = await getApplicationDocumentsDirectory();
-    final filePath = '${directory.path}/$filename';
-    return File(filePath).exists();
-  }
-  // Get the list of downloaded soundfonts from App Storage
+
+  String soundfontUrl(String filename) =>
+      '$_baseUrl${Uri.encodeComponent(filename)}';
+
   Future<List<String>> getListOfLocalSoundfonts() async {
     final directory = await getApplicationDocumentsDirectory();
-    final files = await directory.list().toList();
-    return files.map((file) => file.path.split('/').last).where((name)=>name.toLowerCase().endsWith('.sf2')).toList();
+    return directory
+        .list()
+        .where((entry) => entry is File)
+        .map((file) => file.uri.pathSegments.last)
+        .where((name) => name.toLowerCase().endsWith('.sf2'))
+        .toList();
   }
 
-  // Downloads the soundfont from Firebase Storage
-  Future<void> downloadSoundfont(String filename) async {
+  Future<String> getSoundfontPath(String filename) {
+    return _preparing.putIfAbsent(
+      filename,
+      () => _prepareSoundfont(filename).whenComplete(() {
+        _preparing.remove(filename);
+      }),
+    );
+  }
+
+  Future<String> _prepareSoundfont(String filename) async {
+    final assetPath = 'assets/sounds/soundfonts/$filename';
+    if ((await _assetPaths).contains(assetPath)) {
+      final data = await rootBundle.load(assetPath);
+      final directory = await getTemporaryDirectory();
+      return _stageFile('${directory.path}/$filename', (file) async {
+        await file.writeAsBytes(
+          data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+        );
+      });
+    }
+
     final directory = await getApplicationDocumentsDirectory();
-    final filePath = '${directory.path}/$filename';
+    final path = '${directory.path}/$filename';
+    if (await File(path).exists()) return path;
 
-    final ref = _storage.ref().child('soundfonts/$filename');
-    try {
-      final downloadUrl = await ref.getDownloadURL();
-
-      // Use Dio for downloading the soundfont
-      final dio = Dio();
-      await dio.download(downloadUrl, filePath);
-    } catch (e) {
-      if (kDebugMode) {
-        print('Error downloading soundfont: $e');
+    return _stageFile(path, (file) async {
+      try {
+        await _download(soundfontUrl(filename), file);
+      } catch (error, stack) {
+        try {
+          await _download(await _fallbackUrl(filename), file);
+        } catch (_) {
+          // The fallback is expected to fail while Firebase has no billing;
+          // the first error is the one worth seeing.
+          Error.throwWithStackTrace(error, stack);
+        }
       }
-      throw Exception('Failed to download soundfont');
+    });
+  }
+
+  /// Downloads [url] to [file] and refuses anything that isn't a SoundFont,
+  /// so an error page is never saved (and then reused) as an instrument.
+  Future<void> _download(String url, File file) async {
+    await _dio.download(url, file.path);
+    if (!await _isSoundfont(file)) {
+      throw const FormatException('Downloaded file is not a SoundFont');
     }
   }
 
-  // Get the local path of the soundfont file
-  Future<String> getSoundfontPath(String filename) async {
-    if (await isSoundfontInAssets(filename)){
-      String localPath = 'assets/sounds/soundfonts/$filename';
-      final ByteData data = await rootBundle.load(localPath);
-      final List<int> bytes = data.buffer.asUint8List();
-
-      final Directory tempDir = await getTemporaryDirectory();
-      final String fileName = localPath.split('/').last;
-      final File tempFile = File('${tempDir.path}/$fileName');
-
-      await tempFile.writeAsBytes(bytes);
-      return tempFile.path; // assets folder path
+  static Future<bool> _isSoundfont(File file) async {
+    final handle = await file.open();
+    try {
+      final header = await handle.read(12);
+      return header.length == 12 &&
+          String.fromCharCodes(header.sublist(0, 4)) == 'RIFF' &&
+          String.fromCharCodes(header.sublist(8, 12)) == 'sfbk';
+    } finally {
+      await handle.close();
     }
-
-    // if not in assets, check temp storage
-    final directory = await getApplicationDocumentsDirectory();
-    return '${directory.path}/$filename';
   }
 
-  // Main function to handle loading soundfont (checks and downloads if needed)
-  Future<void> loadSoundfont(String filename) async {
-    if (!(await isSoundfontInAssets(filename)) && !(await isSoundfontDownloaded(filename))) {
-      await downloadSoundfont(filename);
+  Future<String> _stageFile(
+    String path,
+    Future<void> Function(File) write,
+  ) async {
+    final temporary = File('$path.part');
+    try {
+      await write(temporary);
+      return (await temporary.rename(path)).path;
+    } finally {
+      if (await temporary.exists()) await temporary.delete();
     }
   }
 }
