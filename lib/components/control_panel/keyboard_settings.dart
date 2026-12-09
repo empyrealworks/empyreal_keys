@@ -18,7 +18,6 @@ class _KeyboardSettingsState extends State<KeyboardSettings> {
   bool isExpandedPracticeAids = false;
   String?
       selectedInstrumentType; // This stores the currently selected instrument type
-  String? selectedInstrumentName;
   final ScrollController _scrollController = ScrollController();
   Future<bool> _hasInternet() async {
     List<ConnectivityResult> status = await Connectivity().checkConnectivity();
@@ -46,6 +45,12 @@ class _KeyboardSettingsState extends State<KeyboardSettings> {
     return Consumer<PianoState>(
       builder: (context, pianoState, child) {
         final instruments = pianoState.instruments;
+        final selectedInstrumentName = instruments.values
+            .expand((group) => group)
+            .expand((instrument) => instrument.entries)
+            .where((entry) => entry.value == midi.activeSoundfont)
+            .firstOrNull
+            ?.key;
         return Scrollbar(
           controller: _scrollController,
           trackVisibility: true,
@@ -152,7 +157,9 @@ class _KeyboardSettingsState extends State<KeyboardSettings> {
                         Builder(
                           builder: (ctx) => InkWell(
                             onTap: () async {
-                              if (!await _hasInternet()) {
+                              final hasInternet = await _hasInternet();
+                              if (!ctx.mounted) return;
+                              if (!hasInternet) {
                                 // No internet → fun, branded alert with Easter egg trigger
                                 int tapCount = 0;
                                 showDialog(
@@ -251,25 +258,16 @@ class _KeyboardSettingsState extends State<KeyboardSettings> {
                                 }).toList(),
                               );
 
-                              if (selected != null) {
-                                final name =
-                                    instruments[selectedInstrumentType!]!
-                                        .firstWhere(
-                                            (i) => i.values.first == selected)
-                                        .keys
-                                        .first;
-                                final midi = Provider.of<MidiProvider>(context,
-                                    listen: false);
-
-
-                                    midi.isSoundfontLoaded = false;
-                                setState(() {
-                                  selectedInstrumentName = name;
-                                });
-                                midi.unloadMidi();
-                                pianoState.setInstrument(name);
-                                pianoState.setInstrument(selected);
-                                midi.loadMidi(selected);
+                              if (selected == null || !ctx.mounted) return;
+                              final loaded = await midi.loadMidi(selected);
+                              if (loaded == false && ctx.mounted) {
+                                ScaffoldMessenger.of(ctx).showSnackBar(
+                                  const SnackBar(
+                                    content: Text(
+                                      'That instrument didn\'t load. Check your connection and try again.',
+                                    ),
+                                  ),
+                                );
                               }
                             },
                             child: Padding(

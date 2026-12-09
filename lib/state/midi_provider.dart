@@ -1,50 +1,63 @@
-
+import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_midi_16kb/flutter_midi_16kb.dart';
+
 import '../services/soundfont.dart';
 
 class MidiProvider with ChangeNotifier {
-  bool isSoundfontLoaded = false;
+  final SoundfontService soundfontService;
+  final ValueChanged<String> onSoundfontLoaded;
+
+  String? _activeSoundfont;
+  int _request = 0;
+  bool _disposed = false;
   List<String> downloadedSoundfonts = [];
 
-  final SoundfontService soundfontService;
+  String? get activeSoundfont => _activeSoundfont;
+  bool get isSoundfontLoaded => _activeSoundfont != null;
 
-  MidiProvider({required String font, required this.soundfontService}) {
-    loadMidi(font); // Initialize the MIDI with the given soundfont
+  MidiProvider({
+    required String font,
+    required this.soundfontService,
+    required this.onSoundfontLoaded,
+  }) {
+    unawaited(loadMidi(font));
   }
 
-  // Load the soundfont file
-  void loadMidi(String font) async {
+  /// Returns null if another selection superseded this request.
+  Future<bool?> loadMidi(String font) async {
+    final request = ++_request;
+    try {
+      final path = await soundfontService.getSoundfontPath(font);
+      final localSoundfonts = await soundfontService.getListOfLocalSoundfonts();
+      if (_disposed || request != _request) return null;
 
-    // Ensure the soundfont is downloaded or exists locally
-    await soundfontService.loadSoundfont(font);
-
-    // Retrieve the local path of the soundfont file
-    String localPath = await soundfontService.getSoundfontPath(font);
-
-    // Print list of downloaded soundfonts
-    List<String> downloadedSoundfonts = await soundfontService.getListOfLocalSoundfonts();
-    this.downloadedSoundfonts = downloadedSoundfonts;
-
-    // Load the soundfont using the local path
-    bool success = await FlutterMidi16kb.loadSoundfont(
-      localPath, // Use the downloaded file path
-    );
-
-    // Update the loaded state and notify listeners
-    isSoundfontLoaded = success;
-    notifyListeners();
+      final loaded = await FlutterMidi16kb.loadSoundfont(path);
+      if (_disposed) return null;
+      if (loaded) {
+        _activeSoundfont = font;
+        onSoundfontLoaded(font);
+      }
+      if (request == _request) downloadedSoundfonts = localSoundfonts;
+      notifyListeners();
+      return request == _request ? loaded : null;
+    } catch (error) {
+      if (kDebugMode) {
+        debugPrint('Could not prepare SoundFont $font (${error.runtimeType})');
+      }
+      return !_disposed && request == _request ? false : null;
+    }
   }
 
-  // Unload the soundfont file
-  void unloadMidi() async {
-    await FlutterMidi16kb.unloadSoundfont();
-    isSoundfontLoaded = false;
-    notifyListeners();
+  Future<void> unloadMidi() async {
+    ++_request;
+    if (await FlutterMidi16kb.unloadSoundfont() && !_disposed) {
+      _activeSoundfont = null;
+      notifyListeners();
+    }
   }
 
-  // Play a MIDI note with a specific key and velocity
   void playNote({
     required int midiNote,
     int channel = 0,
@@ -59,23 +72,22 @@ class MidiProvider with ChangeNotifier {
     }
   }
 
-  // Stop a playing MIDI note
-  void stopNote({
-    required int midiNote,
-    int channel = 0,
-  }) {
+  void stopNote({required int midiNote, int channel = 0}) {
     if (isSoundfontLoaded) {
-      FlutterMidi16kb.stopNote(
-        channel: channel,
-        key: midiNote,
-      );
+      FlutterMidi16kb.stopNote(channel: channel, key: midiNote);
     }
   }
 
-  // Stop all playing MIDI notes
   void stopAllNotes() {
     if (isSoundfontLoaded) {
       FlutterMidi16kb.stopAllNotes();
     }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    unawaited(FlutterMidi16kb.dispose());
+    super.dispose();
   }
 }
